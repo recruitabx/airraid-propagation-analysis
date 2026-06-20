@@ -1,0 +1,6 @@
+# Offline analysis pipeline (analyze.py) only:
+numpy>=1.26
+matplotlib>=3.8
+
+# Live Telegram bot (bot.py) only -- reads frozen artifacts, no analysis deps:
+python-telegram-bot>=21

@@ -1,0 +1,27 @@
+# Air-raid propagation Telegram bot (polling). Install:
+#   sudo cp deploy/airraid-bot.service /etc/systemd/system/
+#   echo 'AIRRAID_BOT_TOKEN=123:abc' | sudo tee /etc/airraid-bot.env
+#   sudo systemctl daemon-reload && sudo systemctl enable --now airraid-bot
+#   journalctl -u airraid-bot -f
+# Adjust User and WorkingDirectory to your deployment path.
+
+[Unit]
+Description=Air-raid alert propagation Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=airraid
+WorkingDirectory=/opt/airraid-propagation
+EnvironmentFile=/etc/airraid-bot.env
+ExecStart=/opt/airraid-propagation/.venv/bin/python bot.py
+Restart=on-failure
+RestartSec=5
+# the bot only reads committed artifacts; it never needs write access
+ProtectSystem=strict
+ReadWritePaths=
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

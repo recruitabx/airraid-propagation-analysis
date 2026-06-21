@@ -71,19 +71,45 @@ This cleanly separates three tiers:
   rather than the national-wave corridor, so they are weak "leaders" despite high
   volume.
 
+## Validation against an independent official source
+
+The headline runs on the volunteer archive. To check it is not a single-source
+artifact, the same lead-lag + isolated-event logic is re-run on the official
+alerts.in.ua API (`analyze.fetch_alertsinua`, Bearer auth, throttled to the
+2 req/min history limit, disk-cached). `validate.py` asks one question: do the
+genuine local-propagation links reproduce on official data?
+
+On the official last month (2026-05-21 to 06-21, 24 oblasts):
+
+- The live official API is now raion/hromada-level (the Dec-2025 granularity
+  shift), so its air-raid alerts are rolled up to oblast-level episodes (merged at
+  30 min) to compare like with like: ~11.4k raw alerts become ~3.5k episodes.
+- 6 of 16 headline links reproduce, including the adjacent flagship
+  Khmelnytska -> Chernivtsi (z = 6.0) and several Kyiv City -> west links.
+- 8 are inconclusive (sparse): one month leaves the western oblasts only ~11-13
+  episodes, too few to confirm or deny. Sparse is not a failure to reproduce.
+- 2 do not reproduce on official data (e.g. Vinnytska -> Rivne), reported as-is.
+
+So an independent official source, with a different collection method and
+granularity, corroborates a meaningful part of the archive's directional
+structure, and the gaps trace to one thin month of western data rather than a
+contradiction. Per-link table in `artifacts/validation_alertsinua.json`.
+
 ## Data and provenance
 
 - Primary (history): [Vadimkin/ukrainian-air-raid-sirens-dataset](https://github.com/Vadimkin/ukrainian-air-raid-sirens-dataset),
   `volunteer_data_en.csv`, pinned to commit `dac507f80fe59ef62d67e80be1e6b9558f126b33`.
   Oblast-level, UTC, air-raid sirens by construction. Derived from the same
   official and volunteer feeds as the APIs below.
-- Validation layer (official, recent slice): adapters for
-  [alerts.in.ua](https://devs.alerts.in.ua/) (`month_ago`/`week_ago`, ~1 month)
-  and [api.ukrainealarm.com](https://api.ukrainealarm.com) (`regionHistory`, last
-  25 per region). Both expose only a shallow recent window, so they cannot supply
-  the long history. They are wired as stubbed adapters in `analyze.py` to confirm
-  the archive findings still hold on official data once API keys are issued; they
-  are never in the bot's request path.
+- Validation layer (official): the [alerts.in.ua](https://devs.alerts.in.ua/)
+  history adapter is implemented (`analyze.fetch_alertsinua`, Bearer auth,
+  throttled, disk-cached) and exercised by `validate.py`; see Validation above. The
+  second source, [api.ukrainealarm.com](https://api.ukrainealarm.com)
+  (`regionHistory`), is left stubbed by design: one verified independent source is
+  a strong credibility layer, and its Swagger schema was never confirmed, so wiring
+  it under deadline would be unverified data-recon. Neither is ever in the bot's
+  request path. The API token is read from a gitignored `.env` via `os.environ`,
+  never logged or committed.
 
 ## Reproduce
 
@@ -122,11 +148,13 @@ sudo systemctl daemon-reload && sudo systemctl enable --now airraid-bot
 
 ```
 analyze.py                 offline pipeline: ingest, lead-lag sweep, null, wave control, figure
+validate.py                official-source check: reproduce the archive links on alerts.in.ua
 bot.py                     polling bot, serves frozen artifacts only
 artifacts/                 frozen, committed outputs (the bot reads these)
   propagation.json         ranked links, all-events + isolated stats + survives_isolated
   oblast_index.json        per-oblast onset and isolated-onset counts
   propagation_heatmap.png  all-events vs isolated, oblasts ordered east to west
+  validation_alertsinua.json  reproduce-or-not per headline link, official last month
 deploy/airraid-bot.service systemd unit
 requirements.txt           numpy/matplotlib are offline-only; bot needs only python-telegram-bot
 ```

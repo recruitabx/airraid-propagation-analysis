@@ -47,6 +47,8 @@ from __future__ import annotations
 import csv
 import json
 import os
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
@@ -133,7 +135,11 @@ def adjacency() -> dict[str, set[str]]:
 # Canonical event model:  (oblast, started_at_epoch_seconds, alert_type)
 # --------------------------------------------------------------------------- #
 def _to_epoch(s: str) -> float:
-    return datetime.fromisoformat(s).timestamp()  # "2022-02-25 16:36:22+00:00"
+    s = s.strip()  # archive "2022-02-25 16:36:22+00:00" or API ISO-8601 with T/Z
+    try:
+        return datetime.fromisoformat(s).timestamp()
+    except ValueError:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
 
 
 def load_archive() -> list[tuple[str, float, str]]:
@@ -150,25 +156,82 @@ def load_archive() -> list[tuple[str, float, str]]:
     return events
 
 
-# --- Official adapters: stubbed for the validation layer (need API keys) ----- #
-# alerts.in.ua  (schema verified from devs.alerts.in.ua)
+# --- Official validation adapter: alerts.in.ua ------------------------------- #
+# History endpoint (schema verified from devs.alerts.in.ua):
 #   GET /v1/regions/{uid}/alerts/{period}.json   period in {week_ago, month_ago}
-#   auth: ?token=...  or  Authorization: Bearer ...   limit 2 req/min on history
-#   fields: started_at, finished_at, alert_type, location_oblast, location_oblast_uid, ...
-#   alert_type: air_raid, artillery_shelling, urban_fights, chemical, nuclear
-ALERTSINUA_UID = {
-    "Kharkivska oblast": 22,  # verified example from the docs
-    # ... remaining 24 oblasts: TODO confirm uids from devs.alerts.in.ua location list
+#   auth: Authorization: Bearer <token>   HARD limit 2 req/min on history
+#   record: started_at, finished_at, alert_type, location_type, location_oblast_uid,
+#           calculated (bool: finished_at predicted, not real), ...
+#   alert_type: air_raid | artillery_shelling | urban_fights | chemical | nuclear
+ALERTSINUA_BASE = "https://api.alerts.in.ua/v1"
+ALERTSINUA_UID = {  # archive oblast name -> region uid (Crimea/Sevastopol omitted)
+    "Khmelnytska oblast": 3, "Vinnytska oblast": 4, "Rivnenska oblast": 5,
+    "Volynska oblast": 8, "Dnipropetrovska oblast": 9, "Zhytomyrska oblast": 10,
+    "Zakarpatska oblast": 11, "Zaporizka oblast": 12, "Ivano-Frankivska oblast": 13,
+    "Kyivska oblast": 14, "Kirovohradska oblast": 15, "Luhanska oblast": 16,
+    "Mykolaivska oblast": 17, "Odeska oblast": 18, "Poltavska oblast": 19,
+    "Sumska oblast": 20, "Ternopilska oblast": 21, "Kharkivska oblast": 22,
+    "Khersonska oblast": 23, "Cherkaska oblast": 24, "Chernihivska oblast": 25,
+    "Chernivetska oblast": 26, "Lvivska oblast": 27, "Donetska oblast": 28,
+    "Kyiv City": 31,
 }
 
 
-def fetch_alertsinua(token: str, period: str = "month_ago") -> list[tuple[str, float, str]]:
-    """alerts.in.ua recent window -> canonical events (air_raid only).
+def _alertsinua_get(url, token, max_retries=3):
+    """GET + JSON with 429 backoff. Token rides in the header, never the URL or logs."""
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    for attempt in range(max_retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt < max_retries:
+                print(f"  429 rate-limited, backing off 60s (try {attempt+1})", flush=True)
+                time.sleep(60)
+                continue
+            raise
 
-    Verified endpoint/fields; runnable once a token exists. Loops oblast uids at
-    the 2 req/min history limit. Validation layer only, never in the bot path.
+
+def fetch_alertsinua(token, period="month_ago", cache_dir=None, sleep_s=31):
+    """alerts.in.ua recent window -> canonical air_raid oblast onsets.
+
+    Throttled under the 2 req/min history limit and cached to disk, so the ~13 min
+    pull happens once. Per-oblast failures are skipped (partial result over none).
+    Returns [(oblast, onset_epoch, "air_raid"), ...]. Validation layer only; never
+    called from the bot path. `calculated` (predicted finished_at) is counted for
+    transparency but does not affect onset-based lead-lag.
     """
-    raise NotImplementedError("set ALERTS_IN_UA_TOKEN and complete ALERTSINUA_UID crosswalk")
+    cache_dir = cache_dir or os.path.join(DATA_DIR, "alertsinua_cache")
+    os.makedirs(cache_dir, exist_ok=True)
+    events, n_calc, n_ok = [], 0, 0
+    for name, uid in ALERTSINUA_UID.items():
+        cache = os.path.join(cache_dir, f"{uid}_{period}.json")
+        try:
+            if os.path.exists(cache):
+                with open(cache, encoding="utf-8") as fh:
+                    data = json.load(fh)
+            else:
+                data = _alertsinua_get(
+                    f"{ALERTSINUA_BASE}/regions/{uid}/alerts/{period}.json", token)
+                with open(cache, "w", encoding="utf-8") as fh:
+                    json.dump(data, fh, ensure_ascii=False)
+                recs0 = data["alerts"] if isinstance(data, dict) else data
+                print(f"  fetched uid {uid:>2} {name}: {len(recs0)} records", flush=True)
+                time.sleep(sleep_s)
+        except Exception as e:
+            print(f"  WARN uid {uid:>2} {name}: {type(e).__name__}, skipping", flush=True)
+            continue
+        recs = data["alerts"] if isinstance(data, dict) else data
+        n_ok += 1
+        for rec in recs:
+            # live official data is mostly raion/hromada-level; roll every air_raid
+            # alert in this region up to its oblast (episode-merged by the caller)
+            if rec.get("alert_type") == "air_raid":
+                events.append((name, _to_epoch(rec["started_at"]), "air_raid"))
+                n_calc += bool(rec.get("calculated"))
+    print(f"alerts.in.ua {period}: {len(events)} air_raid onsets (all sub-levels) across "
+          f"{n_ok}/{len(ALERTSINUA_UID)} oblasts ({n_calc} predicted end-time)", flush=True)
+    return events
 
 
 def fetch_gov(api_key: str) -> list[tuple[str, float, str]]:
@@ -190,6 +253,22 @@ def build_series(events) -> dict[str, np.ndarray]:
         if atype == "air_raid":
             by.setdefault(oblast, []).append(ts)
     return {k: np.sort(np.asarray(v, dtype=float)) for k, v in by.items()}
+
+
+def merge_series(series, gap_s):
+    """Collapse onsets closer than gap_s into one episode onset (keep the first).
+    Rolls sub-oblast official alerts up to oblast-level episodes, comparable to the
+    archive's oblast sirens. The archive is already oblast-level, so it is unchanged
+    in practice only if passed through with a small gap."""
+    out = {}
+    for n, arr in series.items():
+        merged, prev = [], None
+        for t in arr:
+            if prev is None or t - prev > gap_s:
+                merged.append(t)
+            prev = t
+        out[n] = np.asarray(merged, dtype=float)
+    return out
 
 
 def wave_sizes(series, names, T_s: float) -> dict[str, np.ndarray]:

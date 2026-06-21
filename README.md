@@ -1,5 +1,7 @@
 # Air-raid alert geographic propagation (Ukraine)
 
+> **🔴 Live demo:** [@airraid_propagation_bot](https://t.me/airraid_propagation_bot) — query the validated propagation links in Telegram.
+
 When an air-raid alert starts in one oblast, where does an alert tend to follow,
 and how soon? This project mines ~4.3 years of per-oblast alert history for that
 lead-lag structure, controls hard for the obvious confounder, and serves the
